@@ -248,7 +248,7 @@ EOF
   setenv CACHE_DRIVER file
   setenv SESSION_DRIVER file
   case "$APP_URL_IN" in https://*) setenv TRUSTED_PROXIES '*';; esac
-  php artisan key:generate --force || die "key:generate thất bại."
+  setenv APP_KEY "base64:$(head -c32 /dev/urandom | base64)"
   fix_perms
 
   info "Migrate database..."
