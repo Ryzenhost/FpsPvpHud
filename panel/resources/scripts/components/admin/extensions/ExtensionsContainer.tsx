@@ -43,7 +43,7 @@ import { ServerError } from '@/components/elements/ScreenBlock';
 import Tooltip from '@/components/elements/tooltip/Tooltip';
 import Checkbox from '@/components/ui/Checkbox';
 import Switch from '@/components/ui/Switch';
-import { FileInput } from '@/components/form/controls';
+import { FileInput, TextInput } from '@/components/form/controls';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 
 type ExtensionState = NonNullable<AdminExtension['state']>;
@@ -161,19 +161,22 @@ function ReplacementNotice({ replacement }: { replacement: AdminExtensionReplace
 }
 
 function InstallExtensionDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+    const [mode, setMode] = useState<'file' | 'link'>('file');
     const [file, setFile] = useState<File | null>(null);
+    const [link, setLink] = useState('');
     const [enable, setEnable] = useState(false);
     const [replacement, setReplacement] = useState<AdminExtensionReplacement | null>(null);
     const installExtension = useInstallAdminExtension();
     const submitting = installExtension.isPending;
+    const source = mode === 'file' ? file : link.trim() || null;
 
     const submit = async () => {
-        if (!file) {
+        if (!source) {
             return;
         }
 
         try {
-            await installExtension.mutateAsync(installAdminExtensionInput(file, enable, replacement !== null));
+            await installExtension.mutateAsync(installAdminExtensionInput(source, enable, replacement !== null));
             onClose();
         } catch (error) {
             // A package with an installed id waits for the admin to confirm; other errors are toasted by the mutation.
@@ -195,19 +198,70 @@ function InstallExtensionDialog({ open, onClose }: { open: boolean; onClose: () 
         >
             <SpinnerOverlay visible={submitting} />
             <div className='space-y-5'>
-                <div>
-                    <Label htmlFor='extension_package'>Package</Label>
-                    <FileInput
-                        id='extension_package'
-                        accept='.pteroext,.zip,application/zip'
-                        aria-label='Extension package'
+                <div className='flex gap-2'>
+                    <Button
+                        type='button'
+                        isSecondary={mode !== 'file'}
                         disabled={submitting}
-                        onChange={(event) => {
-                            setFile(event.currentTarget.files?.[0] ?? null);
+                        onClick={() => {
+                            setMode('file');
                             setReplacement(null);
                         }}
-                    />
+                    >
+                        Upload file
+                    </Button>
+                    <Button
+                        type='button'
+                        isSecondary={mode !== 'link'}
+                        disabled={submitting}
+                        onClick={() => {
+                            setMode('link');
+                            setReplacement(null);
+                        }}
+                    >
+                        GitHub / link
+                    </Button>
                 </div>
+                {mode === 'file' ? (
+                    <div>
+                        <Label htmlFor='extension_package'>Package</Label>
+                        <FileInput
+                            id='extension_package'
+                            accept='.pteroext,.zip,application/zip'
+                            aria-label='Extension package'
+                            disabled={submitting}
+                            onChange={(event) => {
+                                setFile(event.currentTarget.files?.[0] ?? null);
+                                setReplacement(null);
+                            }}
+                        />
+                    </div>
+                ) : (
+                    <div>
+                        <Label htmlFor='extension_link'>Link</Label>
+                        <TextInput
+                            id='extension_link'
+                            type='url'
+                            inputMode='url'
+                            placeholder='https://github.com/owner/repo'
+                            aria-label='Extension link'
+                            disabled={submitting}
+                            value={link}
+                            onChange={(event) => {
+                                setLink(event.currentTarget.value);
+                                setReplacement(null);
+                            }}
+                        />
+                        <p className='mt-2 text-xs text-muted-foreground'>
+                            A GitHub repository (or its /tree/branch, /releases/tag/tag link), a release asset, or a
+                            direct .zip/.pteroext link. The repository must ship its built files (extension.json and
+                            dist/).
+                        </p>
+                    </div>
+                )}
+                <p className='text-xs text-muted-foreground'>
+                    Extensions run code on this panel. Only install ones from authors you trust.
+                </p>
                 <label className='flex items-center gap-3 text-sm text-foreground'>
                     <Checkbox checked={enable} onChange={setEnable} disabled={submitting} />
                     Enable after install
@@ -228,7 +282,7 @@ function InstallExtensionDialog({ open, onClose }: { open: boolean; onClose: () 
                     type='button'
                     color={replacement ? 'red' : 'primary'}
                     className='w-full mt-4 sm:w-auto sm:mt-0'
-                    disabled={!file || submitting}
+                    disabled={!source || submitting}
                     isLoading={submitting}
                     onClick={() => void submit()}
                 >

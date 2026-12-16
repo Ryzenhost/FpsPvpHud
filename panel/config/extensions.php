@@ -40,6 +40,13 @@ return [
         'audience' => 'pterodactyl-panel',
     ],
 
+    // Installing an extension from a pasted link: GitHub repositories and releases, plus any
+    // extra hosts listed (comma separated) in EXTENSIONS_LINK_HOSTS.
+    'link_installs' => [
+        'enabled' => (bool) env('EXTENSIONS_LINK_INSTALLS_ENABLED', true),
+        'hosts' => array_values(array_filter(array_map('trim', explode(',', (string) env('EXTENSIONS_LINK_HOSTS', ''))))),
+    ],
+
     // The filesystem disk that holds files uploaded through `file` settings. They are
     // served by the panel from /extension-files with sandboxing headers, so the disk must
     // be private: a public disk (such as `public`) is refused.

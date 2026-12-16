@@ -12,28 +12,35 @@ use Pterodactyl\Contracts\Extensions\InstallsExtensions;
 use Pterodactyl\Exceptions\Extensions\ExtensionAlreadyInstalledException;
 use Pterodactyl\Exceptions\Extensions\InvalidExtensionException;
 use Pterodactyl\Services\Extensions\ExtensionDirectories;
+use Pterodactyl\Services\Extensions\ExtensionLinkDownloader;
 use Pterodactyl\Services\Extensions\ExtensionManifest;
 use Pterodactyl\Services\Extensions\ExtensionUrlDownloader;
 
 #[Description('Install an extension package into the extensions directory.')]
 #[Signature('p:extension:install
-                            {path : Path to a .pteroext/.zip archive or an unpacked extension directory, or a signed install URL.}
+                            {path : Path to a .pteroext/.zip archive or an unpacked extension directory, a GitHub repository or package link, or a signed install URL.}
                             {--enable : Enable the extension (and run its migrations) after installing.}
                             {--replace : Replace an installed extension with the same id without asking.}')]
 class InstallCommand extends Command
 {
-    public function handle(InstallsExtensions $installer, ExtensionUrlDownloader $urls, ExtensionDirectories $directories): int
+    public function handle(InstallsExtensions $installer, ExtensionUrlDownloader $urls, ExtensionLinkDownloader $links, ExtensionDirectories $directories): int
     {
         $download = null;
 
         try {
             $path = $this->argument('path');
-            // A URL is only ever a signed install URL: its signature is verified before
-            // anything is downloaded, so the panel never installs from an arbitrary address.
+            // A URL is a GitHub or allowed-host link, or else a signed install URL whose
+            // signature is verified before anything is downloaded.
             if ($urls->isUrl($path)) {
                 $directories->assertWritable();
-                $this->components->info('Verifying the install URL and downloading the extension.');
-                $path = $urls->download($path);
+                if ($links->handles($path)) {
+                    $this->components->info('Downloading the extension.');
+                    $path = $links->download($path);
+                } else {
+                    $this->components->info('Verifying the install URL and downloading the extension.');
+                    $path = $urls->download($path);
+                }
+
                 $download = $path;
             }
 

@@ -70,7 +70,7 @@ export const adminListExtensions = <ThrowOnError extends boolean = true>(options
 /**
  * Install extension
  *
- * Installs an uploaded .pteroext or .zip extension package.
+ * Installs an uploaded .pteroext or .zip extension package, or one downloaded from a GitHub repository or a package link.
  */
 export const adminInstallExtension = <ThrowOnError extends boolean = true>(options: Options<AdminInstallExtensionData, ThrowOnError>): RequestResult<AdminInstallExtensionResponses, AdminInstallExtensionErrors, ThrowOnError> => (options.client ?? client).post<AdminInstallExtensionResponses, AdminInstallExtensionErrors, ThrowOnError>({
     ...formDataBodySerializer,

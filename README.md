@@ -13,3 +13,21 @@ Menu: 1 Install | 2 Update | 3 Cloudflare Tunnel | 4 Uninstall | 0 Exit
 - Tunnel: trên Cloudflare tạo tunnel, chọn Debian, copy lệnh dưới cùng, dán vào mục 3. Public Hostname trỏ tới `http://localhost:<port>`.
 
 Giấy phép gốc MIT được giữ nguyên trong `panel/LICENSE.md`.
+
+## Cài plugin (extension) từ GitHub / link
+
+Admin → Extensions → Install → tab **GitHub / link**, dán link rồi bấm Install:
+
+- `https://github.com/owner/repo` (nhánh mặc định), `.../tree/<nhánh>`, `.../releases/tag/<tag>`
+- link file release hoặc link trực tiếp `.zip` / `.pteroext`
+
+Repo phải có sẵn `extension.json` và thư mục `dist/` đã build (nếu chưa build thì cài sẽ báo thiếu file build).
+Mặc định chỉ tải từ GitHub. Muốn cho thêm host khác, đặt trong `.env`: `EXTENSIONS_LINK_HOSTS=host1.com,host2.com`.
+Tắt tính năng này: `EXTENSIONS_LINK_INSTALLS_ENABLED=false`. Dòng lệnh: `php artisan p:extension:install <link>`.
+
+## Node local + Wings
+
+Khi chạy `bash install.sh` → 1, script hỏi có tạo sẵn node local không (mặc định Có): tự cài Docker + Wings, tạo Location `local`
+và Node `Local`, thêm sẵn port 25565-25575, chạy Wings dưới systemd. Làm sau bằng menu **5**.
+Cần VPS KVM chạy được Docker. Nếu panel chạy qua domain HTTPS, nhập domain cho node (vd node1.domain.com) rồi thêm Public Hostname
+đó trong Cloudflare Tunnel trỏ tới `http://localhost:8081`.

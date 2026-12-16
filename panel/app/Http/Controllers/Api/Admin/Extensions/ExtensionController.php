@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Pterodactyl\Http\Controllers\Api\Admin\Extensions;
 
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\File;
 use Illuminate\Http\Response;
 use Knuckles\Scribe\Attributes\BodyParam;
 use Knuckles\Scribe\Attributes\Endpoint;
@@ -28,6 +29,7 @@ use Pterodactyl\Http\Requests\Api\Admin\Extensions\UploadExtensionSettingFileReq
 use Pterodactyl\Models\Extension;
 use Pterodactyl\Services\Extensions\ExtensionAssetPublisher;
 use Pterodactyl\Services\Extensions\ExtensionFields;
+use Pterodactyl\Services\Extensions\ExtensionLinkDownloader;
 use Pterodactyl\Services\Extensions\ExtensionManifest;
 use Pterodactyl\Services\Extensions\ExtensionRepository;
 use Pterodactyl\Services\Extensions\ExtensionSettingDefinition;
@@ -135,8 +137,9 @@ class ExtensionController extends AdminApiController
         ]);
     }
 
-    #[Endpoint('Install extension', 'Installs an uploaded .pteroext or .zip extension package.')]
-    #[BodyParam('package', 'file', 'Extension archive to install.', required: true)]
+    #[Endpoint('Install extension', 'Installs an uploaded .pteroext or .zip extension package, or one downloaded from a GitHub repository or a package link.')]
+    #[BodyParam('package', 'file', 'Extension archive to install. Send this or url.', required: false)]
+    #[BodyParam('url', 'string', 'https link to a GitHub repository (https://github.com/owner/repo, a /tree/<branch> or /releases/tag/<tag> link), a release asset, or a .zip/.pteroext package on an allowed host. Send this or package.', required: false, example: 'https://github.com/owner/repo')]
     #[BodyParam('enable', 'boolean', 'Enable the extension after installing it.', required: false, example: false)]
     #[BodyParam('replace', 'boolean', 'Replace an installed extension with the same id. Without it, such a package is rejected with a 409 naming the id and both versions.', required: false, example: false)]
     #[ScribeResponse(['data' => self::EXTENSION_EXAMPLE], status: 201, description: 'Extension installed.')]
@@ -145,10 +148,21 @@ class ExtensionController extends AdminApiController
         ExtensionRepository $extensions,
         InstallsExtensions $installer,
         ExtensionAssetPublisher $assets,
+        ExtensionLinkDownloader $links,
     ): JsonResponse {
         $payload = $request->payload();
-        // Installed straight from PHP's upload, which PHP deletes once the request ends.
-        $manifest = $installer->install($payload['package']->getPathname(), $payload['enable'], $payload['replace']);
+        if ($payload['package'] !== null) {
+            // Installed straight from PHP's upload, which PHP deletes once the request ends.
+            $manifest = $installer->install($payload['package']->getPathname(), $payload['enable'], $payload['replace']);
+        } else {
+            $archive = $links->download((string) $payload['url']);
+
+            try {
+                $manifest = $installer->install($archive, $payload['enable'], $payload['replace']);
+            } finally {
+                rescue(fn () => File::delete($archive));
+            }
+        }
 
         return new JsonResponse([
             'data' => $this->serializeManifest($manifest, $extensions->records()->get($manifest->id), $assets),

@@ -31,6 +31,8 @@ DB_NAME="$DB_NAME"
 DB_USER="$DB_USER"
 DB_PASS="$DB_PASS"
 PHPV="$PHPV"
+WPORT="${WPORT:-}"
+NODE_ID="${NODE_ID:-}"
 EOF
 chmod 600 "$CONF"; }
 setenv(){ # setenv KEY VALUE
@@ -179,6 +181,120 @@ fix_perms(){
   chmod -R u=rwX,g=rwX,o=rX "$APP_DIR"
 }
 
+# ---------------------------------------------------------------- LOCAL NODE (WINGS)
+# Tạo sẵn Location + Node "Local" trong panel, cài Docker + Wings và chạy luôn trên máy này.
+setup_local_node(){
+  local NODE_FQDN_IN="${1:-}" ip arch wport mem disk loc_id node_id
+  [ -d "$APP_DIR" ] || { err "Chưa cài panel (mục 1)."; return 1; }
+  load_conf
+  PHPV=${PHPV:-8.3}
+
+  info "Cài Docker..."
+  if ! command -v docker >/dev/null; then
+    curl -fsSL https://get.docker.com | sh >/dev/null 2>&1 || { err "Cài Docker thất bại."; return 1; }
+  fi
+  svc_enable docker
+  sleep 3
+  if ! docker info >/dev/null 2>&1; then
+    err "Docker không chạy được trên máy này (có thể là container/Termux, cần VPS KVM). Bỏ qua phần Wings."
+    return 1
+  fi
+
+  wport=8081; [ "$wport" = "$PORT" ] && wport=8082
+  ip=$(curl -fsS -m 5 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')
+  mem=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
+  disk=$(df -m --output=avail /var/lib 2>/dev/null | tail -1 | tr -d ' ')
+  disk=$(( ${disk:-20000} * 8 / 10 ))
+
+  info "Tạo Location và Node trong panel..."
+  loc_id=$(mysql -N -u root -e "SELECT id FROM \`$DB_NAME\`.locations WHERE short='local' LIMIT 1" 2>/dev/null)
+  if [ -z "$loc_id" ]; then
+    art p:location:make --short=local --long="Local" >/dev/null 2>&1
+    loc_id=$(mysql -N -u root -e "SELECT id FROM \`$DB_NAME\`.locations WHERE short='local' LIMIT 1" 2>/dev/null)
+  fi
+  [ -n "$loc_id" ] || { err "Không tạo được Location."; return 1; }
+
+  node_id=$(mysql -N -u root -e "SELECT id FROM \`$DB_NAME\`.nodes WHERE name='Local' LIMIT 1" 2>/dev/null)
+  if [ -z "$node_id" ]; then
+    local scheme fqdn proxy dport
+    if [ -n "$NODE_FQDN_IN" ]; then scheme=https; fqdn="$NODE_FQDN_IN"; proxy=1; dport=443
+    else scheme=http; fqdn="$ip"; proxy=0; dport=$wport; fi
+    art p:node:make --name=Local --description="Node chạy cùng máy với panel" --locationId="$loc_id" \
+      --fqdn="$fqdn" --public=1 --scheme="$scheme" --proxy="$proxy" --maintenance=0 \
+      --maxMemory="$mem" --overallocateMemory=0 --maxDisk="$disk" --overallocateDisk=0 \
+      --uploadSize=100 --daemonListeningPort="$dport" --daemonSFTPPort=2022 --daemonBase=/var/lib/pterodactyl/volumes \
+      || { err "Tạo node thất bại."; return 1; }
+    node_id=$(mysql -N -u root -e "SELECT id FROM \`$DB_NAME\`.nodes WHERE name='Local' LIMIT 1" 2>/dev/null)
+  fi
+  [ -n "$node_id" ] || { err "Không lấy được ID của node."; return 1; }
+
+  info "Thêm sẵn port 25565-25575 cho Minecraft..."
+  local p
+  for p in $(seq 25565 25575); do
+    mysql -u root -e "INSERT INTO \`$DB_NAME\`.allocations (node_id, ip, port, created_at, updated_at) SELECT $node_id, '0.0.0.0', $p, NOW(), NOW() FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM \`$DB_NAME\`.allocations WHERE node_id=$node_id AND ip='0.0.0.0' AND port=$p)" 2>/dev/null \
+      || { warn "Không thêm được allocation tự động - hãy thêm trong panel (Node → Allocation)."; break; }
+  done
+
+  info "Cài Wings..."
+  arch=$([ "$(uname -m)" = "x86_64" ] && echo amd64 || echo arm64)
+  mkdir -p /etc/pterodactyl /var/lib/pterodactyl/volumes
+  curl -fsSL -o /usr/local/bin/wings "https://github.com/pterodactyl/wings/releases/latest/download/wings_linux_$arch" || { err "Tải Wings thất bại."; return 1; }
+  chmod +x /usr/local/bin/wings
+
+  art p:node:configuration "$node_id" >/etc/pterodactyl/config.yml
+  sed -i "s/^  port: .*/  port: $wport/" /etc/pterodactyl/config.yml
+  sed -i '/ssl:/,/key:/ s/enabled: true/enabled: false/' /etc/pterodactyl/config.yml
+  sed -i "s#^remote:.*#remote: \"http://127.0.0.1:$PORT\"#" /etc/pterodactyl/config.yml
+  chmod 600 /etc/pterodactyl/config.yml
+
+  if has_systemd; then
+    cat >/etc/systemd/system/wings.service <<EOF
+[Unit]
+Description=Wings
+After=docker.service
+Requires=docker.service
+
+[Service]
+User=root
+WorkingDirectory=/etc/pterodactyl
+ExecStart=/usr/local/bin/wings
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload; systemctl enable wings >/dev/null 2>&1; systemctl restart wings
+  else
+    warn "Không có systemd: chạy Wings bằng nohup."
+    pkill -x wings 2>/dev/null
+    (cd /etc/pterodactyl && nohup /usr/local/bin/wings >/var/log/wings.log 2>&1 &)
+  fi
+
+  WPORT="$wport"; NODE_ID="$node_id"; save_conf
+  sleep 6
+  local code; code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:$wport/" 2>/dev/null)
+  if [ -n "$code" ] && [ "$code" != "000" ]; then ok "Wings đang chạy (port $wport). Node 'Local' sẽ hiện Online trong panel sau vài giây."
+  else warn "Wings chưa trả lời. Xem log: journalctl -u wings -n 30 --no-pager"; fi
+  echo "   Node Local: id $node_id, API port $wport, SFTP 2022, port game 25565-25575."
+  if [ -n "$NODE_FQDN_IN" ]; then
+    echo "   Cloudflare Tunnel: thêm Public Hostname ${B}$NODE_FQDN_IN${N} -> http://localhost:$wport (mục 3 để cài tunnel)."
+  else
+    echo "   Panel chạy HTTPS (qua domain) thì sửa FQDN của node thành domain + SSL + Behind Proxy, daemon port 443."
+  fi
+  return 0
+}
+
+do_node(){
+  banner
+  load_conf
+  [ -d "$APP_DIR" ] || { err "Chưa cài panel (mục 1)."; pause; return; }
+  echo "${B}== Cài Wings (node local) ==${N}"
+  local d; read -rp "Domain của node (vd node1.domain.com, Enter = dùng IP máy, không SSL): " d
+  setup_local_node "$d"
+  pause
+}
+
 # ---------------------------------------------------------------- 1. INSTALL
 do_install(){
   banner
@@ -205,6 +321,12 @@ do_install(){
   if [ -z "$APP_URL_IN" ]; then
     local ip; ip=$(curl -fsS -m 5 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')
     APP_URL_IN="http://${ip}:${PORT}"
+  fi
+
+  local WANT_NODE NODE_FQDN
+  read -rp "Tạo sẵn node local + cài Wings trên máy này? (Y/n): " WANT_NODE
+  if [[ ! "$WANT_NODE" =~ ^[Nn]$ ]]; then
+    read -rp "Domain của node (vd node1.domain.com, Enter = dùng IP máy, không SSL): " NODE_FQDN
   fi
 
   info "Cài gói hệ thống..."
@@ -248,7 +370,7 @@ EOF
   setenv CACHE_DRIVER file
   setenv SESSION_DRIVER file
   case "$APP_URL_IN" in https://*) setenv TRUSTED_PROXIES '*';; esac
-  setenv APP_KEY "base64:$(head -c32 /dev/urandom | base64)"
+  php artisan key:generate --force || die "key:generate thất bại."
   fix_perms
 
   info "Migrate database..."
@@ -264,6 +386,10 @@ EOF
   write_nginx
   setup_workers
   save_conf
+
+  if [[ ! "$WANT_NODE" =~ ^[Nn]$ ]]; then
+    setup_local_node "$NODE_FQDN" || warn "Chưa cài được node local - thử lại bằng mục 5 trong menu."
+  fi
 
   echo
   ok "Cài xong GodPanel!"
@@ -290,7 +416,7 @@ do_update(){
   mkdir -p /var/backups/godpanel
   mysqldump -u root "$DB_NAME" 2>/dev/null | gzip >"/var/backups/godpanel/db-$(date +%F-%H%M%S).sql.gz" && ok "Backup ở /var/backups/godpanel"
   info "Cập nhật source..."
-  rsync -a --delete --exclude '.env' --exclude 'storage/' --exclude 'node_modules/' --exclude 'vendor/' --exclude 'extensions/' --exclude 'bootstrap/cache/' "$src/" "$APP_DIR/"
+  rsync -a --delete --exclude '/.env' --exclude '/storage/' --exclude '/node_modules/' --exclude '/vendor/' --exclude '/extensions/' --exclude '/bootstrap/cache/' "$src/" "$APP_DIR/"
   cd "$APP_DIR"
   fix_perms
   COMPOSER_ALLOW_SUPERUSER=1 composer install --no-dev --optimize-autoloader --no-interaction || { err "composer lỗi"; art up; pause; return; }
@@ -375,6 +501,14 @@ do_uninstall(){
   if has_systemd; then
     systemctl disable --now godpanel-queue >/dev/null 2>&1; rm -f /etc/systemd/system/godpanel-queue.service; systemctl daemon-reload
   else pkill -f "godpanel.*queue:work" 2>/dev/null; pkill -f "$APP_DIR/artisan" 2>/dev/null; fi
+  if [ -f /etc/systemd/system/wings.service ] || [ -f /etc/pterodactyl/config.yml ]; then
+    read -rp "Gỡ luôn Wings (giữ nguyên dữ liệu server trong /var/lib/pterodactyl)? (y/N): " w
+    if [[ "$w" =~ ^[Yy]$ ]]; then
+      if has_systemd; then systemctl disable --now wings >/dev/null 2>&1; rm -f /etc/systemd/system/wings.service; systemctl daemon-reload; else pkill -x wings 2>/dev/null; fi
+      rm -f /usr/local/bin/wings; rm -rf /etc/pterodactyl
+      ok "Đã gỡ Wings."
+    fi
+  fi
   rm -f /etc/cron.d/godpanel /etc/nginx/sites-enabled/godpanel.conf /etc/nginx/sites-available/godpanel.conf
   svc reload nginx
   if [ -n "${DB_NAME:-}" ]; then
@@ -396,6 +530,7 @@ while :; do
   echo "  ${B}2${N}) Update panel"
   echo "  ${B}3${N}) Cloudflare Tunnel setup"
   echo "  ${B}4${N}) Uninstall panel"
+  echo "  ${B}5${N}) Install Wings (node local)"
   echo "  ${B}0${N}) Exit"
   echo
   read -rp "Chọn: " c
@@ -404,6 +539,7 @@ while :; do
     2) do_update ;;
     3) do_tunnel ;;
     4) do_uninstall ;;
+    5) do_node ;;
     0) echo "Bye!"; exit 0 ;;
     *) warn "Lựa chọn không hợp lệ."; sleep 1 ;;
   esac

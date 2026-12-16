@@ -22,7 +22,8 @@ class InstallExtensionRequest extends AdminApiRequest
     public function rules(): array
     {
         return [
-            'package' => ['required', 'file', 'max:51200'],
+            'package' => ['required_without:url', 'nullable', 'file', 'max:51200'],
+            'url' => ['required_without:package', 'nullable', 'string', 'max:2048', 'url:https'],
             'enable' => ['sometimes', 'boolean'],
             'replace' => ['sometimes', 'boolean'],
         ];
@@ -32,19 +33,23 @@ class InstallExtensionRequest extends AdminApiRequest
     {
         return [
             'package' => 'extension package',
+            'url' => 'extension link',
         ];
     }
 
     /**
-     * @return array{package: UploadedFile, enable: bool, replace: bool}
+     * @return array{package: UploadedFile|null, url: string|null, enable: bool, replace: bool}
      */
     public function payload(): array
     {
         $package = $this->file('package');
-        throw_unless($package instanceof UploadedFile, UnexpectedValueException::class, 'Expected an uploaded extension package.');
+        $url = $this->input('url');
+        $url = is_string($url) && mb_trim($url) !== '' ? mb_trim($url) : null;
+        throw_unless($package instanceof UploadedFile || $url !== null, UnexpectedValueException::class, 'Expected an uploaded extension package or a link.');
 
         return [
-            'package' => $package,
+            'package' => $package instanceof UploadedFile ? $package : null,
+            'url' => $package instanceof UploadedFile ? null : $url,
             'enable' => $this->boolean('enable', false),
             'replace' => $this->boolean('replace', false),
         ];

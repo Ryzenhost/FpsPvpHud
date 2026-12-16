@@ -49,12 +49,13 @@ export const adminExtensionFormsQueryOptions = (): ReturnType<typeof adminListEx
     staleTime: Infinity,
 });
 
+/** An uploaded package, or the link of a GitHub repository or package for the panel to download. */
 export const installAdminExtensionInput = (
-    file: File,
+    source: File | string,
     enable: boolean,
     replace = false
 ): Options<AdminInstallExtensionData> => ({
-    body: { package: file, enable, replace },
+    body: typeof source === 'string' ? { url: source, enable, replace } : { package: source, enable, replace },
 });
 
 /** The installed extension an uploaded package would replace, which the admin has to confirm. */

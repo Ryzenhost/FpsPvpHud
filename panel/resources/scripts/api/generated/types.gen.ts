@@ -1641,9 +1641,13 @@ export type ValidationErrorEnvelope = {
 
 export type AdminInstallExtensionRequest = {
     /**
-     * Extension archive to install.
+     * Extension archive to install. Send this or url.
      */
-    package: Blob | File;
+    package?: Blob | File;
+    /**
+     * https link to a GitHub repository (https://github.com/owner/repo, a /tree/<branch> or /releases/tag/<tag> link), a release asset, or a .zip/.pteroext package on an allowed host. Send this or package.
+     */
+    url?: string;
     /**
      * Enable the extension after installing it.
      */
