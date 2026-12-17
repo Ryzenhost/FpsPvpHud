@@ -3,7 +3,7 @@
 Panel quản lý game server (nền Pterodactyl 2.0, MIT) đã đổi tên và giao diện thành GodPanel.
 
 ## Cài đặt (Debian/Ubuntu, root)
-
+    git clone https://github.com/Ryzenhost/FpsPvpHud
     unzip godpanel.zip && cd godpanel
     bash install.sh
 
