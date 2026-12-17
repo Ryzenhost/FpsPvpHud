@@ -295,6 +295,60 @@ do_node(){
   pause
 }
 
+# Tạo .env (dùng .env.example nếu có) và đặt APP_KEY trước khi composer chạy artisan.
+prepare_env(){
+  if [ ! -f .env ]; then
+    if [ -f .env.example ]; then
+      cp .env.example .env
+    else
+      warn "Không thấy .env.example - tạo .env mặc định."
+      cat >.env <<'ENVEOF'
+APP_NAME=GodPanel
+APP_ENV=production
+APP_DEBUG=false
+APP_KEY=
+APP_THEME=pterodactyl
+APP_TIMEZONE=UTC
+APP_URL=http://panel.example.com
+APP_LOCALE=en
+APP_ENVIRONMENT_ONLY=true
+
+LOG_CHANNEL=daily
+LOG_DEPRECATIONS_CHANNEL=null
+LOG_LEVEL=debug
+
+DB_CONNECTION=mysql
+DB_HOST=127.0.0.1
+DB_PORT=3306
+DB_DATABASE=panel
+DB_USERNAME=pterodactyl
+DB_PASSWORD=
+
+REDIS_HOST=127.0.0.1
+REDIS_PASSWORD=null
+REDIS_PORT=6379
+
+CACHE_DRIVER=file
+QUEUE_CONNECTION=redis
+SESSION_DRIVER=file
+
+HASHIDS_SALT=
+HASHIDS_LENGTH=8
+
+MAIL_MAILER=smtp
+MAIL_HOST=smtp.example.com
+MAIL_PORT=25
+MAIL_USERNAME=
+MAIL_PASSWORD=
+MAIL_ENCRYPTION=tls
+MAIL_FROM_ADDRESS=no-reply@example.com
+MAIL_FROM_NAME="GodPanel"
+ENVEOF
+    fi
+  fi
+  grep -q '^APP_KEY=base64:' .env || setenv APP_KEY "base64:$(head -c32 /dev/urandom | base64)"
+}
+
 # ---------------------------------------------------------------- 1. INSTALL
 do_install(){
   banner
@@ -349,7 +403,7 @@ EOF
   mkdir -p "$APP_DIR"
   rsync -a "$SCRIPT_DIR/panel/" "$APP_DIR/"
   cd "$APP_DIR" || die "Không vào được $APP_DIR"
-  cp -n .env.example .env
+  prepare_env
   fix_perms
 
   info "Cài thư viện PHP (composer)..."
@@ -370,7 +424,6 @@ EOF
   setenv CACHE_DRIVER file
   setenv SESSION_DRIVER file
   case "$APP_URL_IN" in https://*) setenv TRUSTED_PROXIES '*';; esac
-  php artisan key:generate --force || die "key:generate thất bại."
   fix_perms
 
   info "Migrate database..."

@@ -16,6 +16,7 @@ import {
     adminRemoveExtensionMutation,
     adminUpdateExtensionSettingsMutation,
     adminUploadExtensionSettingFileMutation,
+    adminListThemesQueryKey,
 } from '@/api/generated/@tanstack/react-query.gen';
 import type {
     AdminClearExtensionSettingFileData,
@@ -216,6 +217,7 @@ export const useInstallAdminExtension = () => {
         ...adminInstallExtensionMutation(),
         onSuccess: async (data) => {
             await queryClient.invalidateQueries({ queryKey: adminListExtensionsQueryKey() });
+            await queryClient.invalidateQueries({ queryKey: adminListThemesQueryKey() });
             const description = `${data.data?.name ?? 'The extension'} has been installed.`;
 
             if (data.data?.enabled) {

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Eye, EyeOff, LifeBuoy, Palette, Settings2, Sparkles } from 'lucide-react';
+import { Eye, EyeOff, LifeBuoy, Palette, Settings2, Sparkles, UploadCloud } from 'lucide-react';
 import {
     activateAdminThemeInput,
     previewAdminThemeInput,
@@ -22,6 +22,7 @@ import { Alert } from '@/components/elements/alert';
 import { Dialog } from '@/components/elements/dialog';
 import { ServerError } from '@/components/elements/ScreenBlock';
 import { cn } from '@/lib/cn';
+import { InstallExtensionDialog } from '@/components/admin/extensions/ExtensionsContainer';
 import ThemeSettingsDialog from './ThemeSettingsDialog';
 
 const actionClass = 'h-8 px-2.5 text-sm';
@@ -160,6 +161,23 @@ function ThemeToolbar({ meta }: { meta?: AdminThemesMeta }) {
                         Stop preview
                     </NewButton>
                 )}
+                <Dialog.Trigger
+                    trigger={({ onClick }) => (
+                        <NewButton icon={UploadCloud} onClick={onClick}>
+                            Import theme
+                        </NewButton>
+                    )}
+                >
+                    {({ open, onClose }) => (
+                        <InstallExtensionDialog
+                            open={open}
+                            onClose={onClose}
+                            title='Import theme'
+                            accept='.blueprint,.pteroext,.zip,application/zip'
+                            defaultEnable
+                        />
+                    )}
+                </Dialog.Trigger>
                 <LinkButton
                     href={meta?.safe_mode ? '/panel/themes?safe_mode=0' : '/?safe_mode=1'}
                     isSecondary

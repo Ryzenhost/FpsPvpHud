@@ -31,3 +31,14 @@ Khi chạy `bash install.sh` → 1, script hỏi có tạo sẵn node local khô
 và Node `Local`, thêm sẵn port 25565-25575, chạy Wings dưới systemd. Làm sau bằng menu **5**.
 Cần VPS KVM chạy được Docker. Nếu panel chạy qua domain HTTPS, nhập domain cho node (vd node1.domain.com) rồi thêm Public Hostname
 đó trong Cloudflare Tunnel trỏ tới `http://localhost:8081`.
+
+## Đăng ký / đăng nhập
+
+Trang đăng nhập có link **Create an account** (`/auth/register`). Người đăng ký nhận tài khoản user thường, đăng nhập luôn,
+chưa có server nào: admin phải cấp server cho họ (Admin → Servers → Create, chọn user đó làm Owner).
+Tắt đăng ký: đặt `REGISTRATION_ENABLED=false` trong `.env` rồi `php artisan config:clear`.
+
+## Import theme
+
+Admin → Themes → nút **Import theme**: chọn file `.blueprint` (lấy `dashboard.css` làm theme dark), hoặc gói theme `.pteroext`/`.zip`,
+hoặc tab GitHub / link. Theme được bật sẵn sau khi import, bấm **Activate** ở trang Themes để dùng.

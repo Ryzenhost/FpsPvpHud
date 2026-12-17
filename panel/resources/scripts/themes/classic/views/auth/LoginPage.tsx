@@ -24,6 +24,11 @@ export default function LoginPage({ model, className }: ViewProps<'page.auth.log
                     Forgot password?
                 </PanelLink>
             </div>
+            <div className='mt-3 text-center'>
+                <a href='/auth/register' className={authLinkClass}>
+                    Create an account
+                </a>
+            </div>
         </AuthCard>
     );
 }

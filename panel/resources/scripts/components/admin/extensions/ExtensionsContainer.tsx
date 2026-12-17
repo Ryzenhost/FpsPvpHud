@@ -160,11 +160,23 @@ function ReplacementNotice({ replacement }: { replacement: AdminExtensionReplace
     );
 }
 
-function InstallExtensionDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function InstallExtensionDialog({
+    open,
+    onClose,
+    title = 'Install extension',
+    accept = '.pteroext,.zip,application/zip',
+    defaultEnable = false,
+}: {
+    open: boolean;
+    onClose: () => void;
+    title?: string;
+    accept?: string;
+    defaultEnable?: boolean;
+}) {
     const [mode, setMode] = useState<'file' | 'link'>('file');
     const [file, setFile] = useState<File | null>(null);
     const [link, setLink] = useState('');
-    const [enable, setEnable] = useState(false);
+    const [enable, setEnable] = useState(defaultEnable);
     const [replacement, setReplacement] = useState<AdminExtensionReplacement | null>(null);
     const installExtension = useInstallAdminExtension();
     const submitting = installExtension.isPending;
@@ -191,7 +203,7 @@ function InstallExtensionDialog({ open, onClose }: { open: boolean; onClose: () 
     return (
         <Dialog
             open={open}
-            title='Install extension'
+            title={title}
             preventExternalClose={submitting}
             hideCloseIcon={submitting}
             onClose={onClose}
@@ -227,7 +239,7 @@ function InstallExtensionDialog({ open, onClose }: { open: boolean; onClose: () 
                         <Label htmlFor='extension_package'>Package</Label>
                         <FileInput
                             id='extension_package'
-                            accept='.pteroext,.zip,application/zip'
+                            accept={accept}
                             aria-label='Extension package'
                             disabled={submitting}
                             onChange={(event) => {

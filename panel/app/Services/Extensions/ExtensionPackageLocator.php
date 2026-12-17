@@ -47,7 +47,11 @@ class ExtensionPackageLocator
         $workdir = $this->extract($source);
 
         try {
-            return ['directory' => $this->locatePackageRoot($workdir), 'workdir' => $workdir];
+            // A Blueprint (.blueprint) theme is converted into a theme package of this panel first.
+            $blueprints = new BlueprintThemeConverter;
+            $blueprint = $blueprints->find($workdir);
+
+            return ['directory' => $blueprint !== null ? $blueprints->convert($blueprint) : $this->locatePackageRoot($workdir), 'workdir' => $workdir];
         } catch (Throwable $throwable) {
             rescue(fn () => File::deleteDirectory($workdir));
 
