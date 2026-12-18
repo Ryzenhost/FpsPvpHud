@@ -1,0 +1,12 @@
+[Unit]
+Description=GodPanel anti-DDoS rules
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/godpanel-antiddos apply
+ExecStopPost=/bin/true
+
+[Install]
+WantedBy=multi-user.target

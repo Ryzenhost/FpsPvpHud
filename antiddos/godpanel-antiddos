@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""GodPanel anti-DDoS helper (runs as root).
+
+Reads the settings the panel stores in a JSON file, re-validates every value and turns them into an
+nftables table (inet godpanel_antiddos) that only touches traffic to the protected game ports.
+
+  godpanel-antiddos apply    build and load the rules (removes them when protection is off)
+  godpanel-antiddos status   refresh the status file the admin page shows
+  godpanel-antiddos remove   delete the rules
+  godpanel-antiddos print    print the ruleset that would be loaded
+"""
+import ipaddress
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+CONFIG = os.environ.get("GODPANEL_ANTIDDOS_CONFIG", "/var/www/godpanel/storage/app/antiddos.json")
+STATE_DIR = os.environ.get("GODPANEL_ANTIDDOS_STATE", "/var/lib/godpanel")
+STATUS = os.path.join(STATE_DIR, "antiddos-status.json")
+STATE = os.path.join(STATE_DIR, "antiddos-state.json")
+TABLE = "godpanel_antiddos"
+
+DEFAULTS = {
+    "enabled": True,
+    "ports": "25565-25575",
+    "tcp_rate": 10,
+    "tcp_burst": 20,
+    "max_connections": 50,
+    "ban_minutes": 10,
+    "udp_enabled": False,
+    "udp_rate": 200,
+    "udp_burst": 400,
+    "icmp_rate": 5,
+    "syn_cookies": True,
+    "drop_invalid": True,
+    "whitelist": [],
+    "blacklist": [],
+    "flush_nonce": 0,
+}
+
+
+def clamp(value, low, high, default):
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(high, number))
+
+
+def parse_ports(value):
+    """'25565-25575, 19132' -> ['25565-25575', '19132']; invalid parts are dropped."""
+    ports = []
+    for part in str(value).replace(" ", "").split(","):
+        bounds = part.split("-")
+        if len(bounds) > 2 or not all(b.isdigit() and len(b) <= 5 for b in bounds):
+            continue
+        numbers = [int(b) for b in bounds]
+        if min(numbers) < 1 or max(numbers) > 65535 or (len(numbers) == 2 and numbers[0] > numbers[1]):
+            continue
+        item = "-".join(str(n) for n in numbers)
+        if item not in ports:
+            ports.append(item)
+    return ports
+
+
+def parse_networks(values):
+    v4, v6 = [], []
+    for raw in values if isinstance(values, list) else []:
+        try:
+            network = ipaddress.ip_network(str(raw).strip(), strict=False)
+        except ValueError:
+            continue
+        (v4 if network.version == 4 else v6).append(network)
+    return (
+        [str(n) for n in ipaddress.collapse_addresses(v4)],
+        [str(n) for n in ipaddress.collapse_addresses(v6)],
+    )
+
+
+def load_config():
+    """The panel's settings, sanitised; anything unusable falls back to the default."""
+    data = {}
+    for attempt in range(3):
+        try:
+            with open(CONFIG, "r", encoding="utf-8") as handle:
+                loaded = json.load(handle)
+            data = loaded if isinstance(loaded, dict) else {}
+            break
+        except FileNotFoundError:
+            break
+        except (ValueError, OSError):
+            time.sleep(1)  # the file may be mid-write
+
+    cfg = dict(DEFAULTS)
+    cfg["enabled"] = bool(data.get("enabled", DEFAULTS["enabled"]))
+    cfg["ports"] = parse_ports(data.get("ports", DEFAULTS["ports"])) or parse_ports(DEFAULTS["ports"])
+    cfg["tcp_rate"] = clamp(data.get("tcp_rate"), 1, 10000, DEFAULTS["tcp_rate"])
+    cfg["tcp_burst"] = clamp(data.get("tcp_burst"), 1, 100000, DEFAULTS["tcp_burst"])
+    cfg["max_connections"] = clamp(data.get("max_connections"), 0, 100000, DEFAULTS["max_connections"])
+    cfg["ban_minutes"] = clamp(data.get("ban_minutes"), 0, 10080, DEFAULTS["ban_minutes"])
+    cfg["udp_enabled"] = bool(data.get("udp_enabled", DEFAULTS["udp_enabled"]))
+    cfg["udp_rate"] = clamp(data.get("udp_rate"), 1, 1000000, DEFAULTS["udp_rate"])
+    cfg["udp_burst"] = clamp(data.get("udp_burst"), 1, 1000000, DEFAULTS["udp_burst"])
+    cfg["icmp_rate"] = clamp(data.get("icmp_rate"), 0, 10000, DEFAULTS["icmp_rate"])
+    cfg["syn_cookies"] = bool(data.get("syn_cookies", DEFAULTS["syn_cookies"]))
+    cfg["drop_invalid"] = bool(data.get("drop_invalid", DEFAULTS["drop_invalid"]))
+    cfg["whitelist4"], cfg["whitelist6"] = parse_networks(data.get("whitelist"))
+    cfg["blacklist4"], cfg["blacklist6"] = parse_networks(data.get("blacklist"))
+    cfg["flush_nonce"] = clamp(data.get("flush_nonce"), 0, 2**31, 0)
+    return cfg
+
+
+def read_json(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, payload, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def nft(args, stdin=None):
+    return subprocess.run(["nft"] + args, input=stdin, capture_output=True, text=True)
+
+
+def current_bans():
+    """{('4'|'6'): [(ip, seconds left)]} for the temporary ban sets that are loaded now."""
+    bans = {"4": [], "6": []}
+    result = nft(["-j", "list", "table", "inet", TABLE])
+    if result.returncode != 0:
+        return bans
+    try:
+        items = json.loads(result.stdout).get("nftables", [])
+    except ValueError:
+        return bans
+    for item in items:
+        entry = item.get("set")
+        if not entry or entry.get("name") not in ("ban4", "ban6"):
+            continue
+        family = entry["name"][-1]
+        for element in entry.get("elem", []):
+            if not isinstance(element, dict) or "elem" not in element:
+                continue
+            body = element["elem"]
+            value = body.get("val")
+            left = body.get("expires", body.get("timeout", 0))
+            if isinstance(value, str) and left:
+                bans[family].append((value, int(left)))
+    return bans
+
+
+def element_list(values):
+    return "elements = { %s }" % ", ".join(values) if values else ""
+
+
+def build_ruleset(cfg, keep_bans):
+    ports = "{ %s }" % ", ".join(cfg["ports"])
+    ban = cfg["ban_minutes"]
+    lines = ["add table inet %s" % TABLE, "delete table inet %s" % TABLE, "table inet %s {" % TABLE]
+
+    for family, (addr, kind) in (("4", ("ip", "ipv4_addr")), ("6", ("ip6", "ipv6_addr"))):
+        lines.append("  set whitelist%s { type %s; flags interval; %s }" % (family, kind, element_list(cfg["whitelist" + family])))
+        lines.append("  set blacklist%s { type %s; flags interval; %s }" % (family, kind, element_list(cfg["blacklist" + family])))
+        bans = ["%s timeout %ds" % (ip, left) for ip, left in keep_bans.get(family, [])]
+        lines.append(
+            "  set ban%s { type %s; flags dynamic,timeout; timeout %dm; size 65535; %s }"
+            % (family, kind, max(ban, 1), element_list(bans))
+        )
+        lines.append("  set flood%s { type %s; flags dynamic,timeout; timeout 1m; size 65535; }" % (family, kind))
+        lines.append("  set conn%s { type %s; flags dynamic; size 65535; }" % (family, kind))
+        lines.append("  set uflood%s { type %s; flags dynamic,timeout; timeout 1m; size 65535; }" % (family, kind))
+
+    lines += [
+        "  chain prerouting {",
+        "    type filter hook prerouting priority -150; policy accept;",
+        '    iifname "lo" accept',
+    ]
+    for family, addr in (("4", "ip"), ("6", "ip6")):
+        lines.append("    %s saddr @whitelist%s accept" % (addr, family))
+    for family, addr in (("4", "ip"), ("6", "ip6")):
+        lines.append('    %s saddr @blacklist%s meta l4proto { tcp, udp } th dport %s counter drop comment "blacklist"' % (addr, family, ports))
+        lines.append('    %s saddr @ban%s meta l4proto { tcp, udp } th dport %s counter drop comment "banned"' % (addr, family, ports))
+
+    if cfg["drop_invalid"]:
+        lines += [
+            '    ct state invalid meta l4proto { tcp, udp } th dport %s counter drop comment "invalid"' % ports,
+            '    tcp dport %s tcp flags & (fin | syn) == (fin | syn) counter drop comment "invalid"' % ports,
+            '    tcp dport %s tcp flags & (syn | rst) == (syn | rst) counter drop comment "invalid"' % ports,
+            '    tcp dport %s tcp flags & (fin | syn | rst | psh | ack | urg) == 0 counter drop comment "invalid"' % ports,
+        ]
+
+    for family, addr in (("4", "ip"), ("6", "ip6")):
+        punish = ("add @ban%s { %s saddr timeout %dm } " % (family, addr, ban)) if ban > 0 else ""
+        lines.append(
+            "    tcp dport %s ct state new add @flood%s { %s saddr limit rate over %d/second burst %d packets } %scounter drop comment \"tcp-flood\""
+            % (ports, family, addr, cfg["tcp_rate"], cfg["tcp_burst"], punish)
+        )
+        if cfg["max_connections"] > 0:
+            lines.append(
+                "    tcp dport %s ct state new add @conn%s { %s saddr ct count over %d } counter drop comment \"conn-limit\""
+                % (ports, family, addr, cfg["max_connections"])
+            )
+        if cfg["udp_enabled"]:
+            lines.append(
+                "    udp dport %s add @uflood%s { %s saddr limit rate over %d/second burst %d packets } %scounter drop comment \"udp-flood\""
+                % (ports, family, addr, cfg["udp_rate"], cfg["udp_burst"], punish)
+            )
+
+    if cfg["icmp_rate"] > 0:
+        lines.append('    icmp type echo-request limit rate over %d/second burst 5 packets counter drop comment "icmp"' % cfg["icmp_rate"])
+        lines.append('    icmpv6 type echo-request limit rate over %d/second burst 5 packets counter drop comment "icmp"' % cfg["icmp_rate"])
+
+    lines += ["  }", "}"]
+    return "\n".join(lines) + "\n"
+
+
+def collect_status(cfg, error=None, applied_at=None):
+    rules = {}
+    banned = []
+    active = False
+    result = nft(["-j", "list", "table", "inet", TABLE])
+    if result.returncode == 0:
+        active = True
+        try:
+            items = json.loads(result.stdout).get("nftables", [])
+        except ValueError:
+            items = []
+        for item in items:
+            rule = item.get("rule")
+            if rule and rule.get("comment"):
+                for expr in rule.get("expr", []):
+                    counter = expr.get("counter") if isinstance(expr, dict) else None
+                    if counter:
+                        bucket = rules.setdefault(rule["comment"], {"packets": 0, "bytes": 0})
+                        bucket["packets"] += int(counter.get("packets", 0))
+                        bucket["bytes"] += int(counter.get("bytes", 0))
+        for family, entries in current_bans().items():
+            banned += [{"ip": ip, "seconds_left": left} for ip, left in entries]
+
+    previous = read_json(STATUS, {})
+    payload = {
+        "updated_at": int(time.time()),
+        "applied_at": applied_at or previous.get("applied_at"),
+        "active": active,
+        "enabled": cfg["enabled"],
+        "protected_ports": ",".join(cfg["ports"]),
+        "dropped": rules,
+        "banned": banned[:200],
+        "banned_total": len(banned),
+        "error": error if error is not None else previous.get("error") if not active and cfg["enabled"] else error,
+    }
+    write_json(STATUS, payload)
+
+
+def apply_rules():
+    cfg = load_config()
+    state = read_json(STATE, {})
+    error = None
+
+    if not cfg["enabled"]:
+        nft(["delete", "table", "inet", TABLE])
+        collect_status(cfg, applied_at=int(time.time()))
+        print("protection disabled: rules removed")
+        return 0
+
+    if cfg["syn_cookies"]:
+        subprocess.run(["sysctl", "-q", "-w", "net.ipv4.tcp_syncookies=1"], capture_output=True)
+
+    keep = {"4": [], "6": []} if state.get("flush_nonce") != cfg["flush_nonce"] else current_bans()
+    ruleset = build_ruleset(cfg, keep)
+    check = nft(["-c", "-f", "-"], stdin=ruleset)
+    if check.returncode != 0:
+        error = (check.stderr or "nft rejected the ruleset").strip()[:500]
+        print("ruleset rejected: " + error, file=sys.stderr)
+        collect_status(cfg, error=error)
+        return 1
+
+    loaded = nft(["-f", "-"], stdin=ruleset)
+    if loaded.returncode != 0:
+        error = (loaded.stderr or "nft failed").strip()[:500]
+        print("could not load rules: " + error, file=sys.stderr)
+        collect_status(cfg, error=error)
+        return 1
+
+    write_json(STATE, {"flush_nonce": cfg["flush_nonce"]}, 0o600)
+    collect_status(cfg, error=None, applied_at=int(time.time()))
+    print("rules loaded for ports %s" % ",".join(cfg["ports"]))
+    return 0
+
+
+def main():
+    command = sys.argv[1] if len(sys.argv) > 1 else "apply"
+    if command == "print":
+        cfg = load_config()
+        sys.stdout.write(build_ruleset(cfg, {"4": [], "6": []}))
+        return 0
+    if os.geteuid() != 0:
+        print("run as root", file=sys.stderr)
+        return 1
+    if command == "apply":
+        return apply_rules()
+    if command == "status":
+        collect_status(load_config())
+        return 0
+    if command == "remove":
+        nft(["delete", "table", "inet", TABLE])
+        collect_status(load_config())
+        return 0
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

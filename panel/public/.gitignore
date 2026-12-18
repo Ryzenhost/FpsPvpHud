@@ -1,0 +1,5 @@
+/assets/*
+!/assets/svgs
+!/assets/svgs/*.svg
+!/assets/fonts
+!/assets/fonts/*.woff2

@@ -1,0 +1,6 @@
+[Unit]
+Description=Refresh the GodPanel anti-DDoS status
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/godpanel-antiddos status

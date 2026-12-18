@@ -1,0 +1,9 @@
+[Unit]
+Description=Re-apply the GodPanel anti-DDoS rules when the settings change
+
+[Path]
+PathChanged=/var/www/godpanel/storage/app/antiddos.json
+Unit=godpanel-antiddos.service
+
+[Install]
+WantedBy=multi-user.target
